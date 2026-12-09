@@ -7,7 +7,7 @@ import subprocess
 import time
 
 from .config import secrets_save
-from .errors import ApiError
+from .errors import ApiError, ProviderError
 from .net import http_json
 from .providers.copilot import COPILOT_CLIENT_ID, copilot_host, copilot_user
 from .util import copy_to_clipboard, open_url
@@ -70,9 +70,12 @@ def login_copilot(acc, as_json):
     deadline = time.time() + int(d.get("expires_in") or 900)
     while time.time() < deadline:
         time.sleep(interval)
-        r = http_json(f"https://{host}/login/oauth/access_token", form=True, data={
-            "client_id": COPILOT_CLIENT_ID, "device_code": d["device_code"],
-            "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        try:
+            r = http_json(f"https://{host}/login/oauth/access_token", form=True, data={
+                "client_id": COPILOT_CLIENT_ID, "device_code": d["device_code"],
+                "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
+        except ProviderError:  # a network error on one poll: poll again until the code expires
+            continue
         if r.get("access_token"):
             token = r["access_token"]
             try:
