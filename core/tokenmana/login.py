@@ -35,12 +35,28 @@ def emit(event, as_json, **kw):
         print(kw.get("message") or kw.get("line") or "", flush=True)
 
 
+def transient(e):
+    """Tell whether a request error may go away if the request is sent again.
+
+    Parameters
+    ----------
+    e : ApiError or ProviderError
+
+    Returns
+    -------
+    bool
+        True for a network error, a timeout or an HTTP 5xx status.
+    """
+    return isinstance(e, ProviderError) or e.status >= 500
+
+
 def login_copilot(acc, as_json):
     """Sign a Copilot account in with the GitHub device flow.
 
     Shows (and copies) the user code, opens the verification page, polls for
     the token, checks that the account has Copilot, then stores the token in
-    ``secrets.json``.
+    ``secrets.json``. A poll that fails with a network error or an HTTP 5xx
+    status is sent again until the code expires.
 
     Parameters
     ----------
@@ -57,7 +73,7 @@ def login_copilot(acc, as_json):
     Raises
     ------
     ApiError, ProviderError
-        When a device-flow request fails.
+        When the device-code request fails, or a poll gets an HTTP 4xx status.
     """
     host = copilot_host(acc)
     d = http_json(f"https://{host}/login/device/code", data={"client_id": COPILOT_CLIENT_ID, "scope": "read:user"},
@@ -75,7 +91,9 @@ def login_copilot(acc, as_json):
             r = http_json(f"https://{host}/login/oauth/access_token", form=True, data={
                 "client_id": COPILOT_CLIENT_ID, "device_code": d["device_code"],
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code"})
-        except ProviderError as e:  # a network error on one poll: poll again until the code expires
+        except (ApiError, ProviderError) as e:  # a network or server error on one poll: poll again
+            if not transient(e):
+                raise
             net_error = e
             continue
         net_error = None
