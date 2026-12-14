@@ -56,7 +56,8 @@ def login_copilot(acc, as_json):
     Shows (and copies) the user code, opens the verification page, polls for
     the token, checks that the account has Copilot, then stores the token in
     ``secrets.json``. A poll that fails with a network error or an HTTP 5xx
-    status is sent again until the code expires.
+    status is sent again until the code expires. When the Copilot check keeps
+    failing that way, the token is stored without the check.
 
     Parameters
     ----------
@@ -98,17 +99,7 @@ def login_copilot(acc, as_json):
             continue
         net_error = None
         if r.get("access_token"):
-            token = r["access_token"]
-            try:
-                who = copilot_user(acc, token)
-            except ApiError as e:
-                emit("error", as_json, message=f"Signed in, but Copilot API refused this account ({e.status}). "
-                                               "Is a Copilot seat assigned to it?")
-                return 1
-            secrets_save(acc["id"], token)
-            emit("done", as_json, message=f"Signed in as {who.get('login')} ({who.get('copilot_plan', '?')})",
-                 identity=who.get("login"))
-            return 0
+            return finish_copilot_login(acc, r["access_token"], interval, as_json)
         err = r.get("error")
         if err == "slow_down":
             interval += 5
@@ -117,6 +108,50 @@ def login_copilot(acc, as_json):
             return 1
     emit("error", as_json, message="Code expired, try again" + (f" ({net_error})" if net_error else ""))
     return 1
+
+
+def finish_copilot_login(acc, token, interval, as_json, attempts=3):
+    """Check that a new Copilot token has a Copilot seat, then store it.
+
+    Parameters
+    ----------
+    acc : dict
+        Account config of type ``"copilot"``.
+    token : str
+        GitHub OAuth token from the device flow.
+    interval : int
+        Seconds to wait before checking again after a network or server error.
+    as_json : bool
+        Emit JSON events.
+    attempts : int, default 3
+        Checks to make before storing the token without the check.
+
+    Returns
+    -------
+    int
+        Exit code: 0 when the token is stored.
+    """
+    for attempt in range(attempts):
+        if attempt:
+            time.sleep(interval)
+        try:
+            who = copilot_user(acc, token)
+            break
+        except (ApiError, ProviderError) as e:
+            if not transient(e):
+                emit("error", as_json, message=f"Signed in, but Copilot API refused this account ({e.status}). "
+                                               "Is a Copilot seat assigned to it?")
+                return 1
+            err = e
+    else:
+        # GitHub gave the token, so keep it: the next refresh shows whether the account has Copilot.
+        secrets_save(acc["id"], token)
+        emit("done", as_json, message=f"Signed in, but could not check the Copilot plan yet ({err})")
+        return 0
+    secrets_save(acc["id"], token)
+    emit("done", as_json, message=f"Signed in as {who.get('login')} ({who.get('copilot_plan', '?')})",
+         identity=who.get("login"))
+    return 0
 
 
 def login_cli(acc, argv, env, as_json):

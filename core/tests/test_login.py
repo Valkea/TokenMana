@@ -73,3 +73,29 @@ def test_copilot_login_reports_the_network_error_when_the_code_expires(monkeypat
     assert login.login_copilot({"id": "copilot", "type": "copilot"}, as_json=False) == 1
     assert "Network error: timed out" in capsys.readouterr().out
 
+
+def test_copilot_login_checks_the_plan_again_after_a_network_error(monkeypatch, capsys):
+    fake_device_flow(monkeypatch, [DEVICE_CODE, {"access_token": "tok"}],
+                     users=[ProviderError("Network error: timed out"), ME])
+
+    assert login.login_copilot({"id": "copilot", "type": "copilot"}, as_json=False) == 0
+    assert secrets_load()["copilot"] == "tok"
+    assert "Signed in as me (business)" in capsys.readouterr().out
+
+
+def test_copilot_login_keeps_the_token_when_the_plan_check_keeps_failing(monkeypatch, capsys):
+    fake_device_flow(monkeypatch, [DEVICE_CODE, {"access_token": "tok"}],
+                     users=[ProviderError("Network error: timed out"), ApiError(503, "Unavailable"),
+                            ProviderError("Network error: timed out")])
+
+    assert login.login_copilot({"id": "copilot", "type": "copilot"}, as_json=False) == 0
+    assert secrets_load()["copilot"] == "tok"
+    assert "could not check the Copilot plan yet (Network error: timed out)" in capsys.readouterr().out
+
+
+def test_copilot_login_drops_the_token_when_copilot_refuses_the_account(monkeypatch, capsys):
+    fake_device_flow(monkeypatch, [DEVICE_CODE, {"access_token": "tok"}], users=[ApiError(403, "Forbidden")])
+
+    assert login.login_copilot({"id": "copilot", "type": "copilot"}, as_json=False) == 1
+    assert "copilot" not in secrets_load()
+    assert "Copilot API refused this account (403)" in capsys.readouterr().out
